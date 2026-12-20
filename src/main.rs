@@ -1,15 +1,21 @@
-//! lan-tunnel: play LAN-only games like classic Warcraft III with friends
+//! Secret Tunnel: play LAN-only games like classic Warcraft III with friends
 //! over the internet. One person hosts a room, friends join it, and the
 //! host's LAN games appear in everyone's Local Area Network list.
+
+// On Windows, open as a window app with no console behind it. The terminal
+// commands attach to the console they were started from (see `main`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod client;
 mod host;
 mod net;
 mod proto;
+mod report;
+mod sprites;
+mod ui;
 mod upnp;
 mod wc3;
 
-use std::io::{BufRead, Write};
 use std::net::IpAddr;
 
 use anyhow::Result;
@@ -18,7 +24,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     version,
-    about = "Play LAN games like classic Warcraft III with friends over the internet."
+    about = "Secret Tunnel: play LAN games like classic Warcraft III with friends over the internet.\nRun with no command to open the window."
 )]
 struct Cli {
     /// Show more detail about connections.
@@ -77,16 +83,32 @@ enum Command {
     },
 }
 
-fn default_name() -> String {
+pub fn default_name() -> String {
     std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_else(|_| "player".to_string())
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    #[cfg(windows)]
+    if std::env::args().len() > 1 {
+        // Started from a terminal with a command: print there.
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(
+                windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+            );
+        }
+    }
+
     let cli = Cli::parse();
-    let interactive = cli.command.is_none();
+    let Some(command) = cli.command else {
+        if let Err(e) = ui::run() {
+            eprintln!("Couldn't open the window: {e}");
+            std::process::exit(1);
+        }
+        return;
+    };
+
     tracing_subscriber::fmt()
         .with_target(false)
         .with_ansi(!cfg!(windows))
@@ -98,28 +120,45 @@ async fn main() {
         })
         .init();
 
-    let result = match cli.command {
-        Some(cmd) => run(cmd).await,
-        None => match ask_what_to_do() {
-            Ok(Some(cmd)) => run(cmd).await,
-            Ok(None) => Ok(()),
-            Err(e) => Err(e),
-        },
-    };
-
-    if let Err(e) = &result {
+    let rt = tokio::runtime::Runtime::new().expect("start runtime");
+    let result = rt.block_on(async {
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            let _ = stop_tx.send(true);
+        });
+        run(command, report::Report::terminal(), stop_rx).await
+    });
+    if let Err(e) = result {
         eprintln!("\nError: {e:#}");
-    }
-    // Started by double-clicking: keep the window open so the message can be read.
-    if interactive {
-        prompt("\nPress Enter to close.");
-    }
-    if result.is_err() {
         std::process::exit(1);
     }
 }
 
-async fn run(cmd: Command) -> Result<()> {
+pub fn host_opts(code: Option<String>, name: Option<String>) -> host::HostOpts {
+    host::HostOpts {
+        port: proto::DEFAULT_PORT,
+        code: code
+            .map(|c| proto::normalise_code(&c))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(proto::new_room_code),
+        name: name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(default_name),
+        game_host: [127, 0, 0, 1].into(),
+        wc3: true,
+        wc3_port: 6112,
+        wc3_version: None,
+        tcp_ports: vec![],
+        upnp: true,
+    }
+}
+
+async fn run(
+    cmd: Command,
+    report: report::Report,
+    stop: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     match cmd {
         Command::Host {
             port,
@@ -132,22 +171,17 @@ async fn run(cmd: Command) -> Result<()> {
             wc3_version,
             no_upnp,
         } => {
-            let code = code
-                .map(|c| proto::normalise_code(&c))
-                .filter(|c| !c.is_empty())
-                .unwrap_or_else(proto::new_room_code);
-            host::run(host::HostOpts {
+            let opts = host::HostOpts {
                 port,
-                code,
-                name: name.unwrap_or_else(default_name),
                 game_host,
                 wc3: !no_wc3,
                 wc3_port,
                 wc3_version,
                 tcp_ports,
                 upnp: !no_upnp,
-            })
-            .await
+                ..host_opts(code, name)
+            };
+            host::run(opts, report, stop).await
         }
         Command::Join {
             invite,
@@ -157,70 +191,13 @@ async fn run(cmd: Command) -> Result<()> {
         } => {
             let (server, invite_code) = client::parse_invite(&invite);
             let code = code.or(invite_code).unwrap_or_default();
-            client::run(client::JoinOpts {
+            let opts = client::JoinOpts {
                 server,
                 code,
                 name: name.unwrap_or_else(default_name),
                 wc3_port,
-            })
-            .await
-        }
-    }
-}
-
-fn prompt(question: &str) -> String {
-    print!("{question} ");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    line.trim().to_string()
-}
-
-/// Menu shown when the program is opened without arguments.
-fn ask_what_to_do() -> Result<Option<Command>> {
-    println!(
-        "lan-tunnel {}: play LAN games with friends over the internet\n",
-        env!("CARGO_PKG_VERSION")
-    );
-    println!("  1) Host a room (you host the game)");
-    println!("  2) Join a friend's room");
-    println!();
-    loop {
-        match prompt("Choose 1 or 2:").as_str() {
-            "1" => {
-                return Ok(Some(Command::Host {
-                    port: proto::DEFAULT_PORT,
-                    code: None,
-                    name: None,
-                    game_host: [127, 0, 0, 1].into(),
-                    tcp_ports: vec![],
-                    no_wc3: false,
-                    wc3_port: 6112,
-                    wc3_version: None,
-                    no_upnp: false,
-                }));
-            }
-            "2" => {
-                let invite =
-                    prompt("Paste the invite from the host (like 203.0.113.7:6200/K7PX9Q):");
-                if invite.is_empty() {
-                    return Ok(None);
-                }
-                let code = if client::parse_invite(&invite).1.is_none() {
-                    Some(prompt("Room code:"))
-                } else {
-                    None
-                };
-                let name = prompt(&format!("Your name [{}]:", default_name()));
-                return Ok(Some(Command::Join {
-                    invite,
-                    code,
-                    name: (!name.is_empty()).then_some(name),
-                    wc3_port: 6112,
-                }));
-            }
-            "" => return Ok(None),
-            _ => continue,
+            };
+            client::run(opts, report, stop).await
         }
     }
 }

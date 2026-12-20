@@ -1,5 +1,5 @@
 # End-to-end test with a pretend Warcraft III on each side.
-# Run: cargo build && python3 tests/e2e.py target/debug/lan-tunnel
+# Run: cargo build && python3 tests/e2e.py target/debug/secret-tunnel
 import socket, struct, subprocess, sys, threading, time
 BIN = sys.argv[1]
 H_WC3, C_WC3, TUN = 16112, 26112, 16200

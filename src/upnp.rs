@@ -27,7 +27,7 @@ pub async fn open_port(local_ip: IpAddr, port: u16) -> Option<Mapping> {
     let local = SocketAddr::new(local_ip, port);
     // Some routers refuse permanent mappings, so fall back to a long lease.
     let mut res = gateway
-        .add_port(PortMappingProtocol::UDP, port, local, 0, "lan-tunnel")
+        .add_port(PortMappingProtocol::UDP, port, local, 0, "secret-tunnel")
         .await;
     if res.is_err() {
         res = gateway
@@ -36,7 +36,7 @@ pub async fn open_port(local_ip: IpAddr, port: u16) -> Option<Mapping> {
                 port,
                 local,
                 24 * 3600,
-                "lan-tunnel",
+                "secret-tunnel",
             )
             .await;
     }

@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
-      - run: cargo build && python3 tests/e2e.py target/debug/lan-tunnel
+      - run: cargo build && python3 tests/e2e.py target/debug/secret-tunnel
 
   windows:
     runs-on: windows-latest
@@ -26,9 +26,9 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: lan-tunnel-windows
-          path: target/release/lan-tunnel.exe
+          name: secret-tunnel-windows
+          path: target/release/secret-tunnel.exe
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/lan-tunnel.exe
+          files: target/release/secret-tunnel.exe

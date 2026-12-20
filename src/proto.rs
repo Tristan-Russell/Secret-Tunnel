@@ -3,8 +3,8 @@
 use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const ALPN: &[u8] = b"lan-tunnel/1";
-pub const MAGIC: [u8; 4] = *b"LANT";
+pub const ALPN: &[u8] = b"secret-tunnel/1";
+pub const MAGIC: [u8; 4] = *b"STNL";
 pub const PROTO_VERSION: u8 = 1;
 pub const DEFAULT_PORT: u16 = 6200;
 const MAX_FRAME: usize = 256 * 1024;
@@ -86,7 +86,7 @@ impl Msg {
         let msg = match r.u8()? {
             1 => {
                 if r.take(4)? != MAGIC {
-                    bail!("not a lan-tunnel client");
+                    bail!("not a secret-tunnel client");
                 }
                 Msg::Hello {
                     version: r.u8()?,

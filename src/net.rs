@@ -32,7 +32,7 @@ fn transport() -> Result<quinn::TransportConfig> {
 /// Host side: a fresh self-signed certificate each run. Traffic is
 /// encrypted; who may join is decided by the room code.
 pub fn server_config() -> Result<quinn::ServerConfig> {
-    let ck = rcgen::generate_simple_self_signed(vec!["lan-tunnel".to_string()])?;
+    let ck = rcgen::generate_simple_self_signed(vec!["secret-tunnel".to_string()])?;
     let cert = CertificateDer::from(ck.cert.der().to_vec());
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()));
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
@@ -137,6 +137,15 @@ pub fn server_endpoint(port: u16) -> Result<quinn::Endpoint> {
 /// Copy bytes both ways between a game socket and a tunnel stream until
 /// either side closes.
 pub async fn pump(mut tcp: TcpStream, send: quinn::SendStream, recv: quinn::RecvStream) {
+    use std::sync::atomic::Ordering;
+    struct Link;
+    impl Drop for Link {
+        fn drop(&mut self) {
+            crate::report::ACTIVE_LINKS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    crate::report::ACTIVE_LINKS.fetch_add(1, Ordering::Relaxed);
+    let _link = Link;
     let _ = tcp.set_nodelay(true);
     let mut stream = tokio::io::join(recv, send);
     match tokio::io::copy_bidirectional(&mut tcp, &mut stream).await {
@@ -152,4 +161,28 @@ pub fn local_ip() -> Option<IpAddr> {
     s.connect(SocketAddr::from(([1, 1, 1, 1], 53))).ok()?;
     let ip = s.local_addr().ok()?.ip();
     (!ip.is_unspecified()).then_some(ip)
+}
+
+/// This network's public address, asked of api.ipify.org (which only sees
+/// the address the request comes from). `None` if it can't be reached.
+pub async fn public_ip() -> Option<IpAddr> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let ask = async {
+        let mut s = TcpStream::connect("api.ipify.org:80").await.ok()?;
+        s.write_all(b"GET / HTTP/1.0\r\nHost: api.ipify.org\r\nUser-Agent: secret-tunnel\r\n\r\n")
+            .await
+            .ok()?;
+        let mut body = Vec::new();
+        s.take(4096).read_to_end(&mut body).await.ok()?;
+        let text = String::from_utf8_lossy(&body);
+        let (head, ip) = text.split_once("\r\n\r\n")?;
+        if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
+            return None;
+        }
+        ip.trim().parse::<IpAddr>().ok()
+    };
+    tokio::time::timeout(Duration::from_secs(4), ask)
+        .await
+        .ok()
+        .flatten()
 }

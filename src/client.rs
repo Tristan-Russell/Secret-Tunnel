@@ -10,7 +10,9 @@ use tokio::net::{TcpListener, UdpSocket};
 
 use crate::net;
 use crate::proto::{self, DEFAULT_PORT, Msg, PROTO_VERSION, STREAM_TCP};
+use crate::report::{GameView, Phase, Report};
 use crate::wc3::{self, GameInfo};
+use tokio::sync::watch;
 
 pub struct JoinOpts {
     /// "host:port"; the port defaults to 6200.
@@ -49,24 +51,41 @@ pub fn with_default_port(addr: &str) -> String {
 }
 
 /// Stay in the room, reconnecting if the connection drops.
-pub async fn run(opts: JoinOpts) -> Result<()> {
+pub async fn run(opts: JoinOpts, report: Report, mut stop: watch::Receiver<bool>) -> Result<()> {
     let server = with_default_port(&opts.server);
     let mut first = true;
     loop {
-        let session = session(&opts, &server, first);
+        report.phase(Phase::Connecting);
+        let session = session(&opts, &server, first, &report);
         let result = tokio::select! {
             r = session => r,
-            _ = tokio::signal::ctrl_c() => return Ok(()),
+            _ = stop.wait_for(|s| *s) => {
+                report.phase(Phase::Closed);
+                return Ok(());
+            }
         };
-        match result {
-            Err(e) if e.downcast_ref::<Fatal>().is_some() => return Err(e),
-            Err(e) => tracing::warn!("{e:#}. Trying again in 3 seconds."),
-            Ok(()) => tracing::warn!("The host closed the room. Trying again in 3 seconds."),
-        }
+        report.update(|v| {
+            v.games.clear();
+            v.players.clear();
+        });
+        let why = match result {
+            Err(e) if e.downcast_ref::<Fatal>().is_some() => {
+                report.bad(format!("{e:#}"));
+                report.phase(Phase::Failed(format!("{e:#}")));
+                return Err(e);
+            }
+            Err(e) => format!("{e:#}"),
+            Ok(()) => "The host closed the room".to_string(),
+        };
+        report.warn(format!("{why}. Trying again in 3 seconds."));
+        report.phase(Phase::Retrying(why));
         first = false;
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
-            _ = tokio::signal::ctrl_c() => return Ok(()),
+            _ = stop.wait_for(|s| *s) => {
+                report.phase(Phase::Closed);
+                return Ok(());
+            }
         }
     }
 }
@@ -81,7 +100,7 @@ impl std::fmt::Display for Fatal {
 }
 impl std::error::Error for Fatal {}
 
-async fn session(opts: &JoinOpts, server: &str, first: bool) -> Result<()> {
+async fn session(opts: &JoinOpts, server: &str, first: bool, report: &Report) -> Result<()> {
     let addr = tokio::net::lookup_host(server)
         .await
         .with_context(|| format!("couldn't find {server}"))?
@@ -96,11 +115,11 @@ async fn session(opts: &JoinOpts, server: &str, first: bool) -> Result<()> {
     endpoint.set_default_client_config(net::client_config()?);
 
     if first {
-        tracing::info!("Connecting to {addr}...");
+        report.info(format!("Digging toward {addr}..."));
     }
     let conn = tokio::time::timeout(
         Duration::from_secs(10),
-        endpoint.connect(addr, "lan-tunnel")?,
+        endpoint.connect(addr, "secret-tunnel")?,
     )
     .await
     .map_err(|_| {
@@ -115,7 +134,13 @@ async fn session(opts: &JoinOpts, server: &str, first: bool) -> Result<()> {
     };
     proto::write_msg(&mut ctl_send, &hello).await?;
     match proto::read_msg(&mut ctl_recv).await? {
-        Msg::Welcome { host_name } => tracing::info!("Joined {host_name}'s room."),
+        Msg::Welcome { host_name } => {
+            report.good(format!("You're in {host_name}'s room!"));
+            report.update(|v| {
+                v.host_name = host_name;
+                v.phase = Phase::Joined;
+            });
+        }
         Msg::Reject { reason } => {
             return Err(Fatal(format!("The host turned us away: {reason}")).into());
         }
@@ -138,30 +163,42 @@ async fn session(opts: &JoinOpts, server: &str, first: bool) -> Result<()> {
                             let Some(g) = GameInfo::parse(&raw) else { continue };
                             ports.open(g.port(), 6113).await?;
                             if !games.contains_key(&g.host_counter()) {
-                                tracing::info!(
-                                    "Game \"{}\" is open. It now shows in Warcraft III's Local Area Network list.",
-                                    g.name()
-                                );
+                                report.good(format!("\"{}\" is open. Look in Warcraft III's Local Area Network list.", g.name()));
                             }
                             fresh.insert(g.host_counter(), g);
                         }
                         for (hc, g) in &games {
                             if !fresh.contains_key(hc) {
-                                tracing::info!("Game \"{}\" left the lobby list (started or closed).", g.name());
+                                report.info(format!("\"{}\" left the lobby (started or closed).", g.name()));
                                 let _ = lobby.send_to(&wc3::decreate_game(*hc), wc3_addr).await;
                             }
                         }
                         let changed = fresh.keys().ne(games.keys());
                         games = fresh;
+                        let view: Vec<GameView> = games
+                            .values()
+                            .map(|g| GameView { name: g.name(), product: g.product_name().to_string() })
+                            .collect();
+                        report.update(|v| v.games = view);
                         if changed {
                             announce(&lobby, wc3_addr, &games, &ports).await;
                         }
                     }
-                    Msg::Players(names) => tracing::info!("In the room: {}", names.join(", ")),
+                    Msg::Players(names) => {
+                        if !report.is_window() {
+                            tracing::info!("In the room: {}", names.join(", "));
+                        }
+                        report.update(|v| v.players = names);
+                    }
                     Msg::TcpPorts(list) => {
                         for p in list {
                             let local = ports.open(p, p).await?;
-                            tracing::info!("Host's TCP port {p} is reachable here at 127.0.0.1:{local}.");
+                            report.info(format!("Host's TCP port {p} is reachable here at 127.0.0.1:{local}."));
+                            report.update(|v| {
+                                if !v.tcp_ports.contains(&(p, local)) {
+                                    v.tcp_ports.push((p, local));
+                                }
+                            });
                         }
                     }
                     other => tracing::debug!("ignoring {other:?}"),

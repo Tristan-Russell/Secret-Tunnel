@@ -1,11 +1,12 @@
 [package]
-name = "lan-tunnel"
+name = "secret-tunnel"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 igd-next = { version = "0.18.0", features = ["aio_tokio"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 rand = "0.10.5"
@@ -20,3 +21,6 @@ tracing-subscriber = "0.3.24"
 lto = true
 codegen-units = 1
 strip = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_System_Console"] }

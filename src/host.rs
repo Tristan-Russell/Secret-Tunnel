@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, watch};
 
 use crate::net;
 use crate::proto::{self, Msg, PROTO_VERSION, STREAM_TCP};
+use crate::report::{GameView, Phase, Report};
 use crate::upnp;
 use crate::wc3::{self, GameInfo};
 
@@ -29,6 +30,7 @@ pub struct HostOpts {
 
 struct Room {
     opts: HostOpts,
+    report: Report,
     games: watch::Sender<Vec<GameInfo>>,
     players: watch::Sender<Vec<String>>,
     roster: Mutex<BTreeMap<u64, String>>,
@@ -42,11 +44,20 @@ impl Room {
     async fn publish_players(&self) {
         let mut names = vec![format!("{} (host)", self.opts.name)];
         names.extend(self.roster.lock().await.values().cloned());
+        self.report.update(|v| v.players = names.clone());
         self.players.send_replace(names);
     }
 }
 
-pub async fn run(opts: HostOpts) -> Result<()> {
+pub async fn run(opts: HostOpts, report: Report, mut stop: watch::Receiver<bool>) -> Result<()> {
+    report.phase(Phase::Opening);
+    report.update(|v| {
+        v.code = opts.code.clone();
+        v.port = opts.port;
+        v.host_name = opts.name.clone();
+        v.players = vec![format!("{} (host)", opts.name)];
+        v.tcp_ports = opts.tcp_ports.iter().map(|&p| (p, p)).collect();
+    });
     let endpoint = net::server_endpoint(opts.port).with_context(|| {
         format!(
             "couldn't listen on UDP port {} (is another copy running?)",
@@ -60,25 +71,44 @@ pub async fn run(opts: HostOpts) -> Result<()> {
         _ => None,
     };
 
-    print_invites(
-        &opts,
-        lan_ip,
-        mapping.as_ref().and_then(|m| m.external_ip),
-        mapping.is_some(),
-    );
+    let mut public_ip = mapping.as_ref().and_then(|m| m.external_ip);
+    if public_ip.is_none() {
+        public_ip = net::public_ip().await;
+    }
+    let invite = |ip: IpAddr| format!("{}/{}", fmt_addr(ip, opts.port), opts.code);
+    report.update(|v| {
+        v.invite = public_ip.map(invite);
+        v.lan_invite = lan_ip.map(invite);
+        v.router_opened = mapping.is_some();
+        v.phase = Phase::Open;
+    });
+    if !report.is_window() {
+        print_invites(&opts, lan_ip, public_ip, mapping.is_some());
+    }
+    if mapping.is_some() {
+        report.good(format!("Your router opened port {} by itself.", opts.port));
+    } else {
+        report.warn(format!(
+            "Router kept port {} shut. Forward it or use Tailscale.",
+            opts.port
+        ));
+    }
+    report.good(format!("The room is open. Room code: {}", opts.code));
 
     let room = Arc::new(Room {
         games: watch::channel(Vec::new()).0,
         players: watch::channel(vec![format!("{} (host)", opts.name)]).0,
         roster: Mutex::new(BTreeMap::new()),
+        report: report.clone(),
         opts,
     });
 
     if room.opts.wc3 {
         let room = room.clone();
         tokio::spawn(async move {
+            let report = room.report.clone();
             if let Err(e) = discover_wc3(room).await {
-                tracing::error!("Warcraft III game search stopped: {e:#}");
+                report.bad(format!("Warcraft III game search stopped: {e:#}"));
             }
         });
     }
@@ -105,12 +135,13 @@ pub async fn run(opts: HostOpts) -> Result<()> {
 
     tokio::select! {
         _ = accept => {}
-        _ = tokio::signal::ctrl_c() => tracing::info!("Closing the room."),
+        _ = stop.wait_for(|s| *s) => report.info("Closing the room."),
     }
     endpoint.close(0u32.into(), b"host closed the room");
     if let Some(m) = mapping {
         m.close().await;
     }
+    report.phase(Phase::Closed);
     Ok(())
 }
 
@@ -118,7 +149,7 @@ fn print_invites(
     opts: &HostOpts,
     lan_ip: Option<IpAddr>,
     public_ip: Option<IpAddr>,
-    router_opened: bool,
+    _router_opened: bool,
 ) {
     let port = opts.port;
     let code = &opts.code;
@@ -139,11 +170,6 @@ fn print_invites(
         );
     }
     println!("  On Tailscale or ZeroTier:   <your Tailscale/ZeroTier IP>:{port}/{code}");
-    if !router_opened {
-        println!();
-        println!("  If friends can't connect over the internet, forward UDP port {port}");
-        println!("  on your router to this computer, or use Tailscale (see the README).");
-    }
     println!();
     println!("  Now host a LAN game in Warcraft III as usual. Leave this window open.");
     println!();
@@ -178,7 +204,7 @@ async fn serve_player(room: Arc<Room>, conn: quinn::Connection, id: u64) -> Resu
 
     let reject = if version != PROTO_VERSION {
         Some(format!(
-            "version mismatch: the host runs lan-tunnel protocol {PROTO_VERSION}, you run {version}. Use the same release."
+            "version mismatch: the host runs secret-tunnel protocol {PROTO_VERSION}, you run {version}. Use the same release."
         ))
     } else if proto::normalise_code(&code) != proto::normalise_code(&room.opts.code) {
         Some("wrong room code".to_string())
@@ -186,10 +212,7 @@ async fn serve_player(room: Arc<Room>, conn: quinn::Connection, id: u64) -> Resu
         None
     };
     if let Some(reason) = reject {
-        tracing::warn!(
-            "Turned away {name} from {}: {reason}",
-            conn.remote_address()
-        );
+        room.report.warn(format!("Turned away {name}: {reason}."));
         tokio::time::sleep(Duration::from_secs(1)).await;
         proto::write_msg(&mut ctl_send, &Msg::Reject { reason }).await?;
         let _ = ctl_send.finish();
@@ -208,7 +231,7 @@ async fn serve_player(room: Arc<Room>, conn: quinn::Connection, id: u64) -> Resu
 
     room.roster.lock().await.insert(id, name.clone());
     room.publish_players().await;
-    tracing::info!("{name} joined from {}.", conn.remote_address());
+    room.report.good(format!("{name} joined the party!"));
 
     // Game traffic: each stream is one TCP connection from the player's game.
     let streams = {
@@ -224,12 +247,16 @@ async fn serve_player(room: Arc<Room>, conn: quinn::Connection, id: u64) -> Resu
                     }
                     let port = u16::from_be_bytes([head[1], head[2]]);
                     if !room.port_allowed(port) {
-                        tracing::warn!("Refused a connection to port {port}, which isn't shared.");
+                        room.report.warn(format!(
+                            "Refused a connection to port {port}, which isn't shared."
+                        ));
                         return;
                     }
                     match TcpStream::connect((room.opts.game_host, port)).await {
                         Ok(tcp) => net::pump(tcp, send, recv).await,
-                        Err(e) => tracing::warn!("Couldn't reach the game on port {port}: {e}"),
+                        Err(e) => room
+                            .report
+                            .warn(format!("Couldn't reach the game on port {port}: {e}")),
                     }
                 });
             }
@@ -272,7 +299,7 @@ async fn serve_player(room: Arc<Room>, conn: quinn::Connection, id: u64) -> Resu
 
     room.roster.lock().await.remove(&id);
     room.publish_players().await;
-    tracing::info!("{name} left.");
+    room.report.info(format!("{name} left the party."));
     Ok(())
 }
 
@@ -329,10 +356,7 @@ async fn discover_wc3(room: Arc<Room>) -> Result<()> {
                 let Some(game) = GameInfo::parse(&buf[..n]) else { continue };
                 let hc = game.host_counter();
                 if !seen.contains_key(&hc) {
-                    tracing::info!(
-                        "Found Warcraft III game \"{}\" ({}, patch version {}).",
-                        game.name(), game.product_name(), game.version()
-                    );
+                    room.report.good(format!("Found your game \"{}\" (patch {}).", game.name(), game.version()));
                 }
                 seen.insert(hc, (game, Instant::now()));
             }
@@ -343,16 +367,25 @@ async fn discover_wc3(room: Arc<Room>) -> Result<()> {
         seen.retain(|_, (g, t)| {
             let keep = t.elapsed() < Duration::from_secs(7);
             if !keep {
-                tracing::info!(
-                    "Game \"{}\" is no longer in the lobby (started or closed).",
+                room.report.info(format!(
+                    "\"{}\" left the lobby (started or closed).",
                     g.name()
-                );
+                ));
             }
             keep
         });
         let list: Vec<GameInfo> = seen.values().map(|(g, _)| g.clone()).collect();
         let changed = before.len() != seen.len() || *room.games.borrow() != list;
         if changed {
+            room.report.update(|v| {
+                v.games = list
+                    .iter()
+                    .map(|g| GameView {
+                        name: g.name(),
+                        product: g.product_name().to_string(),
+                    })
+                    .collect();
+            });
             room.games.send_replace(list);
         }
     }
