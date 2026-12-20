@@ -7,6 +7,7 @@ All notable changes are listed here. The format follows
 ## [0.2.0] - 2026-12-20
 
 ### Added
+- Licensed under MIT or Apache-2.0, at your option.
 - The window: a pixel-art dungeon with torches, a party of heroes, treasure
   chests for open games, a live tunnel and a quest log.
 - 16-bit style art with shaded sprites and torch-lit walls.

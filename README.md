@@ -205,6 +205,22 @@ room, which is how the screenshots above were taken.
 - **Protocol notes:** the Warcraft III LAN packet layouts follow the
   community documentation of the W3GS protocol.
 
+## Licence
+
+Secret Tunnel is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT licence ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. The fonts keep their own SIL Open Font License, and the
+libraries their own licences, listed in `THIRD-PARTY-NOTICES.html`.
+
+Unless you say otherwise, any contribution you submit for inclusion in
+Secret Tunnel, as defined in the Apache-2.0 licence, is dual licensed as
+above, without any extra terms or conditions.
+
+## Trademarks
+
 Warcraft is a trademark of Blizzard Entertainment, Inc. Secret Tunnel is a
 fan-made tool and isn't affiliated with or endorsed by Blizzard. You need
 your own copy of the game.

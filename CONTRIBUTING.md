@@ -42,6 +42,11 @@ opens the window on a made-up room.
 Bump `PROTO_VERSION` in `src/proto.rs` whenever host and players would
 no longer understand each other, so mismatched releases get a clear message.
 
+## Licence of contributions
+
+Secret Tunnel is dual licensed under MIT or Apache-2.0. Unless you say
+otherwise, anything you contribute is licensed the same way.
+
 ## Art and fonts
 
 Sprites are drawn in code in `src/sprites.rs`. New fonts or images must

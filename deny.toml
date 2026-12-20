@@ -26,7 +26,8 @@ allow = [
 confidence-threshold = 0.9
 
 [licenses.private]
-# This crate isn't published; its own licence is in LICENSE files.
+# This crate isn't published to crates.io; its own licence is MIT OR
+# Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
 ignore = true
 
 [bans]
