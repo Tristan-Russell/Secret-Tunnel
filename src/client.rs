@@ -8,10 +8,10 @@ use anyhow::{Context, Result, bail};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, UdpSocket};
 
-use crate::net;
 use crate::proto::{self, DEFAULT_PORT, Msg, PROTO_VERSION, STREAM_TCP};
-use crate::report::{GameView, Phase, Report};
+use crate::report::{GameView, Phase, PlayerView, Report};
 use crate::wc3::{self, GameInfo};
+use crate::{auth, net};
 use tokio::sync::watch;
 
 pub struct JoinOpts {
@@ -28,10 +28,7 @@ pub fn parse_invite(invite: &str) -> (String, Option<String>) {
     let invite = invite.trim();
     let invite = invite.strip_prefix("lan://").unwrap_or(invite);
     match invite.rsplit_once('/') {
-        Some((addr, code)) if !code.is_empty() => (
-            addr.trim_end_matches('/').to_string(),
-            Some(code.to_string()),
-        ),
+        Some((addr, code)) if !code.is_empty() => (addr.trim_end_matches('/').to_string(), Some(code.to_string())),
         _ => (invite.trim_end_matches('/').to_string(), None),
     }
 }
@@ -106,33 +103,49 @@ async fn session(opts: &JoinOpts, server: &str, first: bool, report: &Report) ->
         .with_context(|| format!("couldn't find {server}"))?
         .next()
         .with_context(|| format!("couldn't find {server}"))?;
-    let bind: SocketAddr = if addr.is_ipv4() {
-        (Ipv4Addr::UNSPECIFIED, 0).into()
-    } else {
-        (Ipv6Addr::UNSPECIFIED, 0).into()
-    };
+    let bind: SocketAddr =
+        if addr.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
     let mut endpoint = quinn::Endpoint::client(bind)?;
     endpoint.set_default_client_config(net::client_config()?);
 
     if first {
         report.info(format!("Digging toward {addr}..."));
     }
-    let conn = tokio::time::timeout(
-        Duration::from_secs(10),
-        endpoint.connect(addr, "secret-tunnel")?,
-    )
-    .await
-    .map_err(|_| {
-        anyhow::anyhow!("no answer from {addr}. Is the host's window open and the port forwarded?")
-    })??;
+    let conn = tokio::time::timeout(Duration::from_secs(10), endpoint.connect(addr, "secret-tunnel")?)
+        .await
+        .map_err(|_| anyhow::anyhow!("no answer from {addr}. Is the host's window open and the port forwarded?"))??;
 
+    let result = in_room(opts, &conn, report).await;
+    // Say goodbye properly so the host notices straight away.
+    let reason: &[u8] = if result.is_ok() { b"bye" } else { b"left" };
+    conn.close(0u32.into(), reason);
+    let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+    result
+}
+
+async fn in_room(opts: &JoinOpts, conn: &quinn::Connection, report: &Report) -> Result<()> {
     let (mut ctl_send, mut ctl_recv) = conn.open_bi().await?;
-    let hello = Msg::Hello {
-        version: PROTO_VERSION,
-        code: opts.code.clone(),
-        name: opts.name.clone(),
+    // Room code check: prove we know the code, and check that the host
+    // does too, without either side sending it.
+    let (hs, ours) = auth::start(&opts.code);
+    proto::write_msg(&mut ctl_send, &Msg::Hello { version: PROTO_VERSION, name: opts.name.clone(), pake: ours })
+        .await?;
+    let (theirs, host_proof) = match proto::read_msg(&mut ctl_recv).await? {
+        Msg::Pake { pake, confirm } => (pake, confirm),
+        Msg::Reject { reason } => return Err(Fatal(format!("The host turned us away: {reason}")).into()),
+        other => bail!("unexpected reply from host: {other:?}"),
     };
-    proto::write_msg(&mut ctl_send, &hello).await?;
+    let binding = auth::binding(conn)?;
+    let key = auth::finish(hs, &theirs)?;
+    if !auth::check(&key, auth::HOST, &binding, &host_proof) {
+        return Err(Fatal(
+            "That room code doesn't match this room. Check the invite with your host. (If the code is right, \
+             someone may be pretending to be the host.)"
+                .to_string(),
+        )
+        .into());
+    }
+    proto::write_msg(&mut ctl_send, &Msg::Confirm { confirm: auth::prove(&key, auth::FRIEND, &binding) }).await?;
     match proto::read_msg(&mut ctl_recv).await? {
         Msg::Welcome { host_name } => {
             report.good(format!("You're in {host_name}'s room!"));
@@ -151,6 +164,7 @@ async fn session(opts: &JoinOpts, server: &str, first: bool, report: &Report) ->
     let wc3_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, opts.wc3_port));
     let mut ports = Tunnels::new(conn.clone());
     let mut games: BTreeMap<u32, GameInfo> = BTreeMap::new();
+    let mut roster: Vec<String> = Vec::new();
     let mut tick = tokio::time::interval(Duration::from_secs(2));
 
     let result: Result<()> = async {
@@ -184,11 +198,17 @@ async fn session(opts: &JoinOpts, server: &str, first: bool, report: &Report) ->
                             announce(&lobby, wc3_addr, &games, &ports).await;
                         }
                     }
-                    Msg::Players(names) => {
-                        if !report.is_window() {
-                            tracing::info!("In the room: {}", names.join(", "));
+                    Msg::Players(list) => {
+                        let names: Vec<String> = list.iter().map(|(n, _)| n.clone()).collect();
+                        if names != roster && !report.is_window() {
+                            let shown: Vec<String> = list
+                                .iter()
+                                .map(|(n, p)| if *p == u16::MAX { n.clone() } else { format!("{n} ({p} ms)") })
+                                .collect();
+                            tracing::info!("In the room: {}", shown.join(", "));
                         }
-                        report.update(|v| v.players = names);
+                        roster = names;
+                        report.update(|v| v.players = list.iter().map(|(n, p)| PlayerView::new(n, *p)).collect());
                     }
                     Msg::TcpPorts(list) => {
                         for p in list {
@@ -221,12 +241,7 @@ async fn session(opts: &JoinOpts, server: &str, first: bool, report: &Report) ->
 
 /// Show each game in the local Warcraft III's LAN list, pointing it at our
 /// local tunnel port instead of the host's.
-async fn announce(
-    lobby: &UdpSocket,
-    wc3: SocketAddr,
-    games: &BTreeMap<u32, GameInfo>,
-    ports: &Tunnels,
-) {
+async fn announce(lobby: &UdpSocket, wc3: SocketAddr, games: &BTreeMap<u32, GameInfo>, ports: &Tunnels) {
     for g in games.values() {
         if let Some(local) = ports.local_port(g.port()) {
             let _ = lobby.send_to(&g.with_port(local), wc3).await;
@@ -242,10 +257,7 @@ struct Tunnels {
 
 impl Tunnels {
     fn new(conn: quinn::Connection) -> Self {
-        Tunnels {
-            conn,
-            map: HashMap::new(),
-        }
+        Tunnels { conn, map: HashMap::new() }
     }
 
     fn local_port(&self, remote: u16) -> Option<u16> {
@@ -304,33 +316,18 @@ mod tests {
 
     #[test]
     fn invites() {
-        assert_eq!(
-            parse_invite("203.0.113.7:6200/K7PX9Q"),
-            ("203.0.113.7:6200".into(), Some("K7PX9Q".into()))
-        );
-        assert_eq!(
-            parse_invite(" lan://host.example:7000/abc "),
-            ("host.example:7000".into(), Some("abc".into()))
-        );
+        assert_eq!(parse_invite("203.0.113.7:6200/K7PX9Q"), ("203.0.113.7:6200".into(), Some("K7PX9Q".into())));
+        assert_eq!(parse_invite(" lan://host.example:7000/abc "), ("host.example:7000".into(), Some("abc".into())));
         assert_eq!(parse_invite("203.0.113.7"), ("203.0.113.7".into(), None));
-        assert_eq!(
-            parse_invite("203.0.113.7:6200/"),
-            ("203.0.113.7:6200".into(), None)
-        );
+        assert_eq!(parse_invite("203.0.113.7:6200/"), ("203.0.113.7:6200".into(), None));
     }
 
     #[test]
     fn default_port() {
         assert_eq!(with_default_port("203.0.113.7"), "203.0.113.7:6200");
         assert_eq!(with_default_port("203.0.113.7:7000"), "203.0.113.7:7000");
-        assert_eq!(
-            with_default_port("box.tailnet.ts.net"),
-            "box.tailnet.ts.net:6200"
-        );
-        assert_eq!(
-            with_default_port("[2001:db8::1]:6201"),
-            "[2001:db8::1]:6201"
-        );
+        assert_eq!(with_default_port("box.tailnet.ts.net"), "box.tailnet.ts.net:6200");
+        assert_eq!(with_default_port("[2001:db8::1]:6201"), "[2001:db8::1]:6201");
         assert_eq!(with_default_port("2001:db8::1"), "[2001:db8::1]:6200");
     }
 }

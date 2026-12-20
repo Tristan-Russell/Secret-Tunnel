@@ -26,19 +26,9 @@ pub async fn open_port(local_ip: IpAddr, port: u16) -> Option<Mapping> {
     };
     let local = SocketAddr::new(local_ip, port);
     // Some routers refuse permanent mappings, so fall back to a long lease.
-    let mut res = gateway
-        .add_port(PortMappingProtocol::UDP, port, local, 0, "secret-tunnel")
-        .await;
+    let mut res = gateway.add_port(PortMappingProtocol::UDP, port, local, 0, "secret-tunnel").await;
     if res.is_err() {
-        res = gateway
-            .add_port(
-                PortMappingProtocol::UDP,
-                port,
-                local,
-                24 * 3600,
-                "secret-tunnel",
-            )
-            .await;
+        res = gateway.add_port(PortMappingProtocol::UDP, port, local, 24 * 3600, "secret-tunnel").await;
     }
     if let Err(e) = res {
         tracing::info!("The router didn't open port {port} automatically ({e}).");
@@ -46,18 +36,11 @@ pub async fn open_port(local_ip: IpAddr, port: u16) -> Option<Mapping> {
     }
     let external_ip = gateway.get_external_ip().await.ok();
     tracing::info!("Router opened UDP port {port} automatically.");
-    Some(Mapping {
-        gateway,
-        port,
-        external_ip,
-    })
+    Some(Mapping { gateway, port, external_ip })
 }
 
 impl Mapping {
     pub async fn close(self) {
-        let _ = self
-            .gateway
-            .remove_port(PortMappingProtocol::UDP, self.port)
-            .await;
+        let _ = self.gateway.remove_port(PortMappingProtocol::UDP, self.port).await;
     }
 }

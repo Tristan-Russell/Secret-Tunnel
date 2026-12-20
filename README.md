@@ -1,5 +1,7 @@
 # Secret Tunnel
 
+[![build](https://github.com/Tristan-Russell/Secret-Tunnel/actions/workflows/build.yml/badge.svg)](https://github.com/Tristan-Russell/Secret-Tunnel/actions/workflows/build.yml)
+
 Play LAN-only games, like classic Warcraft III from the CD, with friends over
 the internet. One person opens a room, friends join it, and the host's game
 shows up in everyone's **Local Area Network** list as if you were all on the
@@ -9,6 +11,9 @@ same network.
   heroes, treasure chests for open games, and a live tunnel you can watch.
 - One `.exe`, no drivers, no admin rights, no account.
 - Encrypted connection (QUIC, TLS 1.3) and a room code to keep strangers out.
+  The code is checked without ever being sent, and the host has to prove
+  it's real too.
+- Shows each player's ping.
 - Tries to open the router port by itself (UPnP), and reconnects if the
   connection drops.
 
@@ -119,9 +124,11 @@ secret-tunnel join INVITE [--code ROOMCODE] [--name NAME] [--wc3-port 6112] [--v
 
 ## Getting the exe
 
-Pushes to `main` build a Windows `secret-tunnel.exe` in GitHub Actions (download
-it from the run's **Artifacts**). Pushing a tag like `v0.1.0` also attaches
-it to a GitHub release.
+Every push to `main` builds `secret-tunnel-windows.zip` in GitHub Actions:
+open the latest run of the **build** workflow and download it under
+**Artifacts**. It holds the exe, this README, the licence files and the
+third-party licence notices. Tagging a version (for example `v0.2.0`) also
+publishes the zip and its SHA-256 checksum as a GitHub release.
 
 To build it yourself, install Rust from <https://rustup.rs> and run:
 
@@ -147,34 +154,57 @@ cross-compile with `rustup target add x86_64-pc-windows-gnu`, the
 - **The game drops out of the list after it starts:** that's normal. Games in
   progress stop answering searches, as on a real LAN.
 
-## Limits and security
+## Security and privacy
 
+- Traffic between friends and the host is encrypted (QUIC, TLS 1.3).
+- The room code is checked with SPAKE2, a password-authenticated key
+  exchange. The code never crosses the network, and both sides prove they
+  know it in a way tied to that exact connection, so nobody can pose as the
+  host or relay a session in the middle.
+- Five wrong codes from one address lock it out for ten minutes.
+- Friends can only reach the host's Warcraft III game port and any ports
+  given with `--tcp`, nothing else on the host's computer.
 - To show the host a ready invite, Secret Tunnel asks the router for its
   public address (UPnP), and if that fails asks api.ipify.org, which only sees
   the address the request comes from.
 
-- Traffic is encrypted, but the host uses a fresh self-signed certificate each
-  run and friends don't verify it, so it protects against snooping rather than
-  a determined attacker in the middle. The room code decides who may join.
-- Friends can only reach the host's Warcraft III game port and any ports given
-  with `--tcp`, nothing else on the host's computer.
+More detail, and how to report a problem privately, is in
+[SECURITY.md](SECURITY.md).
+
+## Limits
+
 - Each friend runs their own copy; one copy serves one Warcraft III on that
   computer.
-- The window uses OpenGL, which any PC from the last 15 years has.
 - The window uses OpenGL, which any PC from the last 15 years has.
 
 ## Development
 
-```
-cargo test                                            # unit tests
-cargo build && python3 tests/e2e.py target/debug/secret-tunnel   # full tunnel with a pretend Warcraft III
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) for building, the checks CI runs, and
+how the code is laid out. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 `SECRET_TUNNEL_DEMO=host` (or `friend`, `join`) opens the window on a made-up
 room, which is how the screenshots above were taken.
 
 ## Credits
 
-Fonts: [Pixelify Sans](https://fonts.google.com/specimen/Pixelify+Sans) and
-[Press Start 2P](https://fonts.google.com/specimen/Press+Start+2P), both under
-the SIL Open Font License (see `assets/fonts`). All sprites are drawn in code.
+- **Fonts:** [Pixelify Sans](https://github.com/eifetx/Pixelify-Sans) by
+  Stefie Justprince and [Press Start 2P](https://www.zone38.net/font/) by
+  CodeMan38, both under the SIL Open Font License 1.1. The licence texts are
+  in [`assets/fonts`](assets/fonts).
+- **Art:** all sprites, the icon and the dungeon are drawn in code in
+  `src/sprites.rs` and `src/ui.rs`.
+- **Libraries:** built on [quinn](https://github.com/quinn-rs/quinn) (QUIC),
+  [rustls](https://github.com/rustls/rustls),
+  [egui/eframe](https://github.com/emilk/egui),
+  [tokio](https://tokio.rs),
+  [spake2](https://github.com/RustCrypto/PAKEs) and
+  [igd-next](https://github.com/dariusc93/rust-igd), among others. The full
+  list with each licence text ships in the release zip as
+  `THIRD-PARTY-NOTICES.html` (generate it with
+  `cargo about generate about.hbs -o THIRD-PARTY-NOTICES.html`).
+- **Protocol notes:** the Warcraft III LAN packet layouts follow the
+  community documentation of the W3GS protocol.
+
+Warcraft is a trademark of Blizzard Entertainment, Inc. Secret Tunnel is a
+fan-made tool and isn't affiliated with or endorsed by Blizzard. You need
+your own copy of the game.

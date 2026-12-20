@@ -1,0 +1,11 @@
+name: Idea
+description: Suggest a game to support or something to add
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: For a new game, say how it finds LAN games (if you know) and which ports it uses.
+    validations:
+      required: true

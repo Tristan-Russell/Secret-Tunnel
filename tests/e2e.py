@@ -37,7 +37,7 @@ host = subprocess.Popen([BIN, "host", "--port", str(TUN), "--wc3-port", str(H_WC
 time.sleep(1)
 bad = subprocess.run([BIN, "join", f"127.0.0.1:{TUN}/WRONG1", "--wc3-port", str(C_WC3), "--name", "Mallory"], capture_output=True, text=True, timeout=20)
 print("wrong code exit:", bad.returncode, "|", (bad.stdout + bad.stderr).strip().splitlines()[-1])
-assert bad.returncode != 0 and "wrong room code" in bad.stdout + bad.stderr
+assert bad.returncode != 0 and "room code doesn't match" in bad.stdout + bad.stderr
 
 join = subprocess.Popen([BIN, "join", f"127.0.0.1:{TUN}/TEST-12", "--wc3-port", str(C_WC3), "--name", "Bob"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
@@ -70,7 +70,16 @@ while time.time() - t0 < 15:
 assert gone
 vers = sorted({v for p, v in searches}); prods = sorted({p for p, v in searches})
 print("searched products", prods, "versions", vers[0], "..", vers[-1])
-join.terminate(); host.terminate()
+join.terminate()
+
+# Repeated wrong codes from one address get a cool-down, even with the right code after.
+for i in range(5):
+    subprocess.run([BIN, "join", f"127.0.0.1:{TUN}/WRONG{i}", "--wc3-port", str(C_WC3)], capture_output=True, timeout=20)
+late = subprocess.run([BIN, "join", f"127.0.0.1:{TUN}/TEST12", "--wc3-port", str(C_WC3)], capture_output=True, text=True, timeout=20)
+print("after 5 wrong codes:", (late.stdout + late.stderr).strip().splitlines()[-1])
+assert late.returncode != 0 and "too many wrong room codes" in late.stdout + late.stderr
+
+host.terminate()
 out = host.communicate(timeout=5)[0]; print("--- host log ---\n" + out)
 print("--- join log ---\n" + join.communicate(timeout=5)[0])
 print("E2E PASS")

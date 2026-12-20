@@ -1,6 +1,6 @@
 //! Host mode: runs on the computer that hosts the game.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,9 +9,10 @@ use anyhow::{Context, Result, bail};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Mutex, watch};
 
+use crate::auth;
 use crate::net;
 use crate::proto::{self, Msg, PROTO_VERSION, STREAM_TCP};
-use crate::report::{GameView, Phase, Report};
+use crate::report::{GameView, Phase, PlayerView, Report};
 use crate::upnp;
 use crate::wc3::{self, GameInfo};
 
@@ -32,20 +33,47 @@ struct Room {
     opts: HostOpts,
     report: Report,
     games: watch::Sender<Vec<GameInfo>>,
-    players: watch::Sender<Vec<String>>,
-    roster: Mutex<BTreeMap<u64, String>>,
+    players: watch::Sender<Vec<(String, u16)>>,
+    roster: Mutex<BTreeMap<u64, (String, quinn::Connection)>>,
+    /// Wrong room codes per address, to slow down guessing.
+    misses: Mutex<HashMap<IpAddr, (u32, Instant)>>,
 }
+
+/// After this many wrong codes from one address, it waits out the cool-down.
+const MAX_MISSES: u32 = 5;
+const MISS_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 
 impl Room {
     fn port_allowed(&self, port: u16) -> bool {
         self.opts.tcp_ports.contains(&port) || self.games.borrow().iter().any(|g| g.port() == port)
     }
 
+    /// Share who is in the room and each player's ping to the host.
     async fn publish_players(&self) {
-        let mut names = vec![format!("{} (host)", self.opts.name)];
-        names.extend(self.roster.lock().await.values().cloned());
-        self.report.update(|v| v.players = names.clone());
-        self.players.send_replace(names);
+        let mut list = vec![(format!("{} (host)", self.opts.name), u16::MAX)];
+        for (name, conn) in self.roster.lock().await.values() {
+            list.push((name.clone(), conn.rtt().as_millis().min(u16::MAX as u128 - 1) as u16));
+        }
+        self.report.update(|v| v.players = list.iter().map(|(n, p)| PlayerView::new(n, *p)).collect());
+        self.players.send_if_modified(|old| {
+            let changed = *old != list;
+            *old = list;
+            changed
+        });
+    }
+
+    /// True if this address has guessed wrong too often lately.
+    async fn cooling_down(&self, ip: IpAddr) -> bool {
+        let mut misses = self.misses.lock().await;
+        misses.retain(|_, (_, at)| at.elapsed() < MISS_COOLDOWN);
+        misses.get(&ip).is_some_and(|(n, _)| *n >= MAX_MISSES)
+    }
+
+    async fn missed(&self, ip: IpAddr) {
+        let mut misses = self.misses.lock().await;
+        let entry = misses.entry(ip).or_insert((0, Instant::now()));
+        entry.0 += 1;
+        entry.1 = Instant::now();
     }
 }
 
@@ -55,15 +83,11 @@ pub async fn run(opts: HostOpts, report: Report, mut stop: watch::Receiver<bool>
         v.code = opts.code.clone();
         v.port = opts.port;
         v.host_name = opts.name.clone();
-        v.players = vec![format!("{} (host)", opts.name)];
+        v.players = vec![PlayerView::new(&format!("{} (host)", opts.name), u16::MAX)];
         v.tcp_ports = opts.tcp_ports.iter().map(|&p| (p, p)).collect();
     });
-    let endpoint = net::server_endpoint(opts.port).with_context(|| {
-        format!(
-            "couldn't listen on UDP port {} (is another copy running?)",
-            opts.port
-        )
-    })?;
+    let endpoint = net::server_endpoint(opts.port)
+        .with_context(|| format!("couldn't listen on UDP port {} (is another copy running?)", opts.port))?;
 
     let lan_ip = net::local_ip();
     let mapping = match (opts.upnp, lan_ip) {
@@ -88,20 +112,30 @@ pub async fn run(opts: HostOpts, report: Report, mut stop: watch::Receiver<bool>
     if mapping.is_some() {
         report.good(format!("Your router opened port {} by itself.", opts.port));
     } else {
-        report.warn(format!(
-            "Router kept port {} shut. Forward it or use Tailscale.",
-            opts.port
-        ));
+        report.warn(format!("Router kept port {} shut. Forward it or use Tailscale.", opts.port));
     }
     report.good(format!("The room is open. Room code: {}", opts.code));
 
     let room = Arc::new(Room {
         games: watch::channel(Vec::new()).0,
-        players: watch::channel(vec![format!("{} (host)", opts.name)]).0,
+        players: watch::channel(vec![(format!("{} (host)", opts.name), u16::MAX)]).0,
         roster: Mutex::new(BTreeMap::new()),
+        misses: Mutex::new(HashMap::new()),
         report: report.clone(),
         opts,
     });
+
+    {
+        // Refresh pings every couple of seconds.
+        let room = room.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            loop {
+                tick.tick().await;
+                room.publish_players().await;
+            }
+        });
+    }
 
     if room.opts.wc3 {
         let room = room.clone();
@@ -145,29 +179,18 @@ pub async fn run(opts: HostOpts, report: Report, mut stop: watch::Receiver<bool>
     Ok(())
 }
 
-fn print_invites(
-    opts: &HostOpts,
-    lan_ip: Option<IpAddr>,
-    public_ip: Option<IpAddr>,
-    _router_opened: bool,
-) {
+fn print_invites(opts: &HostOpts, lan_ip: Option<IpAddr>, public_ip: Option<IpAddr>, _router_opened: bool) {
     let port = opts.port;
     let code = &opts.code;
     println!();
     println!("  Room is open. Room code: {code}");
     println!();
     match public_ip {
-        Some(ip) => println!(
-            "  Send friends this invite:   {}/{code}",
-            fmt_addr(ip, port)
-        ),
+        Some(ip) => println!("  Send friends this invite:   {}/{code}", fmt_addr(ip, port)),
         None => println!("  Send friends this invite:   <your public IP>:{port}/{code}"),
     }
     if let Some(ip) = lan_ip {
-        println!(
-            "  Friends on your own Wi-Fi:  {}/{code}",
-            fmt_addr(ip, port)
-        );
+        println!("  Friends on your own Wi-Fi:  {}/{code}", fmt_addr(ip, port));
     }
     println!("  On Tailscale or ZeroTier:   <your Tailscale/ZeroTier IP>:{port}/{code}");
     println!();
@@ -179,57 +202,59 @@ fn fmt_addr(ip: IpAddr, port: u16) -> String {
     SocketAddr::new(ip, port).to_string()
 }
 
+/// Tell a player why they can't join, after a short pause that slows
+/// down guessing.
+async fn turn_away(mut send: quinn::SendStream, reason: String) -> Result<()> {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    proto::write_msg(&mut send, &Msg::Reject { reason }).await?;
+    let _ = send.finish();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    Ok(())
+}
+
 async fn serve_player(room: Arc<Room>, conn: quinn::Connection, id: u64) -> Result<()> {
     let (mut ctl_send, mut ctl_recv) =
-        tokio::time::timeout(Duration::from_secs(10), conn.accept_bi())
-            .await
-            .context("player didn't say hello")??;
+        tokio::time::timeout(Duration::from_secs(10), conn.accept_bi()).await.context("player didn't say hello")??;
     let hello = tokio::time::timeout(Duration::from_secs(10), proto::read_msg(&mut ctl_recv))
         .await
         .context("player didn't say hello")??;
-    let Msg::Hello {
-        version,
-        code,
-        name,
-    } = hello
-    else {
-        bail!("expected hello")
-    };
+    let Msg::Hello { version, name, pake } = hello else { bail!("expected hello") };
     let name: String = name.chars().filter(|c| !c.is_control()).take(24).collect();
-    let name = if name.trim().is_empty() {
-        format!("player{id}")
-    } else {
-        name
-    };
+    let name = if name.trim().is_empty() { format!("player{id}") } else { name };
+    let ip = conn.remote_address().ip();
 
-    let reject = if version != PROTO_VERSION {
-        Some(format!(
-            "version mismatch: the host runs secret-tunnel protocol {PROTO_VERSION}, you run {version}. Use the same release."
+    if version != PROTO_VERSION {
+        room.report.warn(format!("Turned away a player running a different Secret Tunnel release ({version})."));
+        return turn_away(ctl_send, format!(
+            "version mismatch: the host runs Secret Tunnel protocol {PROTO_VERSION}, you run {version}. Use the same release."
         ))
-    } else if proto::normalise_code(&code) != proto::normalise_code(&room.opts.code) {
-        Some("wrong room code".to_string())
-    } else {
-        None
-    };
-    if let Some(reason) = reject {
-        room.report.warn(format!("Turned away {name}: {reason}."));
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        proto::write_msg(&mut ctl_send, &Msg::Reject { reason }).await?;
-        let _ = ctl_send.finish();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        return Ok(());
+        .await;
+    }
+    if room.cooling_down(ip).await {
+        room.report.warn(format!("Turned away {name}: too many wrong room codes from their address."));
+        return turn_away(ctl_send, "too many wrong room codes. Wait a few minutes, then check the invite".to_string())
+            .await;
     }
 
-    proto::write_msg(
-        &mut ctl_send,
-        &Msg::Welcome {
-            host_name: room.opts.name.clone(),
-        },
-    )
-    .await?;
+    // Room code check: both sides prove they know the code without sending it.
+    let (hs, ours) = auth::start(&room.opts.code);
+    let binding = auth::binding(&conn)?;
+    let key = auth::finish(hs, &pake)?;
+    proto::write_msg(&mut ctl_send, &Msg::Pake { pake: ours, confirm: auth::prove(&key, auth::HOST, &binding) })
+        .await?;
+    let proof = tokio::time::timeout(Duration::from_secs(10), proto::read_msg(&mut ctl_recv)).await;
+    let ok = matches!(&proof, Ok(Ok(Msg::Confirm { confirm })) if auth::check(&key, auth::FRIEND, &binding, confirm));
+    if !ok {
+        room.missed(ip).await;
+        room.report.warn(format!("Turned away {name}: wrong room code."));
+        return turn_away(ctl_send, "wrong room code".to_string()).await;
+    }
+    room.misses.lock().await.remove(&ip);
+
+    proto::write_msg(&mut ctl_send, &Msg::Welcome { host_name: room.opts.name.clone() }).await?;
     proto::write_msg(&mut ctl_send, &Msg::TcpPorts(room.opts.tcp_ports.clone())).await?;
 
-    room.roster.lock().await.insert(id, name.clone());
+    room.roster.lock().await.insert(id, (name.clone(), conn.clone()));
     room.publish_players().await;
     room.report.good(format!("{name} joined the party!"));
 
@@ -247,16 +272,12 @@ async fn serve_player(room: Arc<Room>, conn: quinn::Connection, id: u64) -> Resu
                     }
                     let port = u16::from_be_bytes([head[1], head[2]]);
                     if !room.port_allowed(port) {
-                        room.report.warn(format!(
-                            "Refused a connection to port {port}, which isn't shared."
-                        ));
+                        room.report.warn(format!("Refused a connection to port {port}, which isn't shared."));
                         return;
                     }
                     match TcpStream::connect((room.opts.game_host, port)).await {
                         Ok(tcp) => net::pump(tcp, send, recv).await,
-                        Err(e) => room
-                            .report
-                            .warn(format!("Couldn't reach the game on port {port}: {e}")),
+                        Err(e) => room.report.warn(format!("Couldn't reach the game on port {port}: {e}")),
                     }
                 });
             }
@@ -280,11 +301,7 @@ async fn serve_player(room: Arc<Room>, conn: quinn::Connection, id: u64) -> Resu
                     continue;
                 }
             }
-            let games: Vec<Vec<u8>> = games_rx
-                .borrow_and_update()
-                .iter()
-                .map(|g| g.raw().to_vec())
-                .collect();
+            let games: Vec<Vec<u8>> = games_rx.borrow_and_update().iter().map(|g| g.raw().to_vec()).collect();
             proto::write_msg(&mut ctl_send, &Msg::Wc3Games(games)).await?;
         }
         #[allow(unreachable_code)]
@@ -308,11 +325,7 @@ async fn discover_wc3(room: Arc<Room>) -> Result<()> {
     let opts = &room.opts;
     let target = SocketAddr::new(opts.game_host, opts.wc3_port);
     let sock = UdpSocket::bind(SocketAddr::new(
-        if target.is_ipv4() {
-            [0, 0, 0, 0].into()
-        } else {
-            Ipv6Addr::UNSPECIFIED.into()
-        },
+        if target.is_ipv4() { [0, 0, 0, 0].into() } else { Ipv6Addr::UNSPECIFIED.into() },
         0,
     ))
     .await?;
@@ -367,10 +380,7 @@ async fn discover_wc3(room: Arc<Room>) -> Result<()> {
         seen.retain(|_, (g, t)| {
             let keep = t.elapsed() < Duration::from_secs(7);
             if !keep {
-                room.report.info(format!(
-                    "\"{}\" left the lobby (started or closed).",
-                    g.name()
-                ));
+                room.report.info(format!("\"{}\" left the lobby (started or closed).", g.name()));
             }
             keep
         });
@@ -378,13 +388,8 @@ async fn discover_wc3(room: Arc<Room>) -> Result<()> {
         let changed = before.len() != seen.len() || *room.games.borrow() != list;
         if changed {
             room.report.update(|v| {
-                v.games = list
-                    .iter()
-                    .map(|g| GameView {
-                        name: g.name(),
-                        product: g.product_name().to_string(),
-                    })
-                    .collect();
+                v.games =
+                    list.iter().map(|g| GameView { name: g.name(), product: g.product_name().to_string() }).collect();
             });
             room.games.send_replace(list);
         }

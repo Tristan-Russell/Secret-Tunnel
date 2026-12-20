@@ -7,28 +7,76 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  test:
+  check:
+    name: Lint and test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      - run: cargo build && python3 tests/e2e.py target/debug/secret-tunnel
+      - name: End-to-end tunnel test
+        run: cargo build && python3 tests/e2e.py target/debug/secret-tunnel
+
+  deny:
+    name: Licences and advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
 
   windows:
+    name: Windows exe
     runs-on: windows-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - run: cargo build --release --locked
+      - name: Third-party licence notices
+        run: cargo about generate about.hbs -o THIRD-PARTY-NOTICES.html
+      - name: Package
+        shell: pwsh
+        run: |
+          $dir = "secret-tunnel-windows"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/secret-tunnel.exe, README.md, THIRD-PARTY-NOTICES.html $dir
+          Copy-Item LICENSE* $dir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory "$dir/fonts" | Out-Null
+          Copy-Item assets/fonts/*.txt "$dir/fonts"
+          Compress-Archive -Path "$dir/*" -DestinationPath "$dir.zip"
+          $hash = (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $dir.zip" | Out-File -Encoding ascii "$dir.zip.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: secret-tunnel-windows
-          path: target/release/secret-tunnel.exe
+          path: |
+            secret-tunnel-windows.zip
+            secret-tunnel-windows.zip.sha256
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/secret-tunnel.exe
+          files: |
+            secret-tunnel-windows.zip
+            secret-tunnel-windows.zip.sha256
+          generate_release_notes: true

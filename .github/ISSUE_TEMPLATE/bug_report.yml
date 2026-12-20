@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in Secret Tunnel didn't work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Were you hosting or joining?
+      options: [Hosting, Joining, Both]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Secret Tunnel version
+      description: Run `secret-tunnel --version`, or check the exe's Properties > Details.
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game and patch
+      placeholder: Warcraft III The Frozen Throne 1.26a
+  - type: textarea
+    id: log
+    attributes:
+      label: Quest log or terminal output
+      description: Remove room codes and IP addresses before posting.
+      render: text

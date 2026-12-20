@@ -1,0 +1,38 @@
+# Checks run in CI with `cargo deny check`: known security advisories,
+# licences we can ship in a Windows exe, banned crates and where crates
+# come from.
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "Only affects curve25519-dalek's AVX-512 backend, which version 4 enables only on nightly compilers. Secret Tunnel builds on stable." },
+]
+
+[licenses]
+# All permissive. Anything else needs a look before it ships.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# This crate isn't published; its own licence is in LICENSE files.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

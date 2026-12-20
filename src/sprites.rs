@@ -95,30 +95,13 @@ pub fn draw(p: &Painter, sprite: Sprite, pos: Pos2, scale: f32, a: Color32, b: C
     draw_alpha(p, sprite, pos, scale, a, b, 1.0);
 }
 
-pub fn draw_alpha(
-    p: &Painter,
-    sprite: Sprite,
-    pos: Pos2,
-    scale: f32,
-    a: Color32,
-    b: Color32,
-    alpha: f32,
-) {
+pub fn draw_alpha(p: &Painter, sprite: Sprite, pos: Pos2, scale: f32, a: Color32, b: Color32, alpha: f32) {
     draw_rows(p, sprite, sprite.len(), pos, scale, a, b, alpha);
 }
 
 /// Draw only the first `rows` rows (a head-and-shoulders portrait).
 #[allow(clippy::too_many_arguments)]
-pub fn draw_rows(
-    p: &Painter,
-    sprite: Sprite,
-    rows: usize,
-    pos: Pos2,
-    scale: f32,
-    a: Color32,
-    b: Color32,
-    alpha: f32,
-) {
+pub fn draw_rows(p: &Painter, sprite: Sprite, rows: usize, pos: Pos2, scale: f32, a: Color32, b: Color32, alpha: f32) {
     let (ra, rb) = (ramp(a), ramp(b));
     let pos = Pos2::new(pos.x.round(), pos.y.round());
     for (y, row) in sprite.iter().take(rows).enumerate() {
@@ -134,11 +117,7 @@ pub fn draw_rows(
             if let Some(col) = palette(ch, &ra, &rb) {
                 let min = pos + Vec2::new(x as f32 * scale, y as f32 * scale);
                 let size = Vec2::new((end - x) as f32 * scale, scale);
-                p.rect_filled(
-                    Rect::from_min_size(min, size),
-                    0.0,
-                    col.gamma_multiply(alpha),
-                );
+                p.rect_filled(Rect::from_min_size(min, size), 0.0, col.gamma_multiply(alpha));
             }
             x = end;
         }
@@ -256,37 +235,31 @@ pub const CHEST: Sprite = &[
 ];
 
 /// A golden key.
-pub const KEY: Sprite = &[
-    ".kkkk.........",
-    "kHhhgkkkkkkkk.",
-    "kh..ghhhhhhhhk",
-    "kgGGGkkkkGGkGk",
-    ".kkkk....kGkk.",
-    ".........kk...",
-];
+pub const KEY: Sprite =
+    &[".kkkk.........", "kHhhgkkkkkkkk.", "kh..ghhhhhhhhk", "kgGGGkkkkGGkGk", ".kkkk....kGkk.", ".........kk..."];
 
 /// Wall torch: iron bowl on a wooden handle. The flame sits above it.
 pub const TORCH: Sprite = &[
-    "kiOOOOik", "kiooooik", ".kiiiik.", "..kMnk..", "..kmnk..", "..kmNk..", ".kiOoik.", "..kmnk..",
-    "..kmNk..", "...kk...",
+    "kiOOOOik", "kiooooik", ".kiiiik.", "..kMnk..", "..kmnk..", "..kmNk..", ".kiOoik.", "..kmnk..", "..kmNk..",
+    "...kk...",
 ];
 
 pub const FLAMES: [Sprite; 4] = [
     &[
-        "....f...", "...fF...", "...FFf..", "..fFyF..", "..FyyFf.", ".fFyYyF.", ".FyYYyFf",
-        ".FyYYyF.", ".fFyyFf.", "..fFFf..", "..RffR..", "...RR...",
+        "....f...", "...fF...", "...FFf..", "..fFyF..", "..FyyFf.", ".fFyYyF.", ".FyYYyFf", ".FyYYyF.", ".fFyyFf.",
+        "..fFFf..", "..RffR..", "...RR...",
     ],
     &[
-        "...f....", "..fF....", "..FFf...", ".fFyF...", ".FyyFf..", ".fFyYyF.", "fFyYYyF.",
-        ".FyYYyF.", ".fFyyFf.", "..fFFf..", "..RffR..", "...RR...",
+        "...f....", "..fF....", "..FFf...", ".fFyF...", ".FyyFf..", ".fFyYyF.", "fFyYYyF.", ".FyYYyF.", ".fFyyFf.",
+        "..fFFf..", "..RffR..", "...RR...",
     ],
     &[
-        ".....f..", "....Ff..", "...fFF..", "...FyFf.", "..fFyyF.", ".fFyYyF.", ".FyYYyFf",
-        ".FyYYyF.", ".fFyyFf.", "..fFFf..", "..RffR..", "...RR...",
+        ".....f..", "....Ff..", "...fFF..", "...FyFf.", "..fFyyF.", ".fFyYyF.", ".FyYYyFf", ".FyYYyF.", ".fFyyFf.",
+        "..fFFf..", "..RffR..", "...RR...",
     ],
     &[
-        "...f....", "...Ff...", "...FF...", "..fFyf..", "..FyyF..", ".fFyYyF.", ".FyYYyFf",
-        ".FyYYyF.", ".fFyyFf.", "..fFFf..", "..RffR..", "...RR...",
+        "...f....", "...Ff...", "...FF...", "..fFyf..", "..FyyF..", ".fFyYyF.", ".FyYYyFf", ".FyYYyF.", ".fFyyFf.",
+        "..fFFf..", "..RffR..", "...RR...",
     ],
 ];
 
@@ -311,9 +284,7 @@ pub const DOOR: Sprite = &[
 ];
 
 /// A four-point twinkle in the first tint.
-pub const SPARKLE: Sprite = &[
-    "...e...", "...r...", "..rWr..", "erWWWre", "..rWr..", "...r...", "...e...",
-];
+pub const SPARKLE: Sprite = &["...e...", "...r...", "..rWr..", "erWWWre", "..rWr..", "...r...", "...e..."];
 
 #[cfg(test)]
 mod tests {
@@ -322,19 +293,14 @@ mod tests {
     #[test]
     fn sprites_are_rectangles_with_known_colours() {
         let ramp0 = ramp(OUTLINE);
-        let all: Vec<Sprite> = [HERO, HERO_STEP, SLIME, CHEST, KEY, TORCH, DOOR, SPARKLE]
-            .into_iter()
-            .chain(FLAMES)
-            .collect();
+        let all: Vec<Sprite> =
+            [HERO, HERO_STEP, SLIME, CHEST, KEY, TORCH, DOOR, SPARKLE].into_iter().chain(FLAMES).collect();
         for s in all {
             let w = width(s);
             for row in s {
                 assert_eq!(row.chars().count(), w, "uneven row {row:?}");
                 for c in row.chars() {
-                    assert!(
-                        c == '.' || palette(c, &ramp0, &ramp0).is_some(),
-                        "unknown colour {c:?}"
-                    );
+                    assert!(c == '.' || palette(c, &ramp0, &ramp0).is_some(), "unknown colour {c:?}");
                 }
             }
         }

@@ -81,12 +81,7 @@ impl ServerCertVerifier for AnyHostCert {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
+        verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
     }
 
     fn verify_tls13_signature(
@@ -95,12 +90,7 @@ impl ServerCertVerifier for AnyHostCert {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
+        verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -112,11 +102,7 @@ impl ServerCertVerifier for AnyHostCert {
 /// IPv6 sockets IPv6-only by default, so that is switched off by hand.
 pub fn server_endpoint(port: u16) -> Result<quinn::Endpoint> {
     let dual = || -> std::io::Result<std::net::UdpSocket> {
-        let s = socket2::Socket::new(
-            socket2::Domain::IPV6,
-            socket2::Type::DGRAM,
-            Some(socket2::Protocol::UDP),
-        )?;
+        let s = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
         s.set_only_v6(false)?;
         s.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())?;
         Ok(s.into())
@@ -169,9 +155,7 @@ pub async fn public_ip() -> Option<IpAddr> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let ask = async {
         let mut s = TcpStream::connect("api.ipify.org:80").await.ok()?;
-        s.write_all(b"GET / HTTP/1.0\r\nHost: api.ipify.org\r\nUser-Agent: secret-tunnel\r\n\r\n")
-            .await
-            .ok()?;
+        s.write_all(b"GET / HTTP/1.0\r\nHost: api.ipify.org\r\nUser-Agent: secret-tunnel\r\n\r\n").await.ok()?;
         let mut body = Vec::new();
         s.take(4096).read_to_end(&mut body).await.ok()?;
         let text = String::from_utf8_lossy(&body);
@@ -181,8 +165,5 @@ pub async fn public_ip() -> Option<IpAddr> {
         }
         ip.trim().parse::<IpAddr>().ok()
     };
-    tokio::time::timeout(Duration::from_secs(4), ask)
-        .await
-        .ok()
-        .flatten()
+    tokio::time::timeout(Duration::from_secs(4), ask).await.ok().flatten()
 }

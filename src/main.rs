@@ -6,6 +6,7 @@
 // commands attach to the console they were started from (see `main`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod auth;
 mod client;
 mod host;
 mod net;
@@ -84,9 +85,7 @@ enum Command {
 }
 
 pub fn default_name() -> String {
-    std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "player".to_string())
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "player".to_string())
 }
 
 fn main() {
@@ -113,11 +112,7 @@ fn main() {
         .with_target(false)
         .with_ansi(!cfg!(windows))
         .without_time()
-        .with_max_level(if cli.verbose {
-            tracing::Level::DEBUG
-        } else {
-            tracing::Level::INFO
-        })
+        .with_max_level(if cli.verbose { tracing::Level::DEBUG } else { tracing::Level::INFO })
         .init();
 
     let rt = tokio::runtime::Runtime::new().expect("start runtime");
@@ -138,13 +133,8 @@ fn main() {
 pub fn host_opts(code: Option<String>, name: Option<String>) -> host::HostOpts {
     host::HostOpts {
         port: proto::DEFAULT_PORT,
-        code: code
-            .map(|c| proto::normalise_code(&c))
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(proto::new_room_code),
-        name: name
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(default_name),
+        code: code.map(|c| proto::normalise_code(&c)).filter(|c| !c.is_empty()).unwrap_or_else(proto::new_room_code),
+        name: name.filter(|n| !n.trim().is_empty()).unwrap_or_else(default_name),
         game_host: [127, 0, 0, 1].into(),
         wc3: true,
         wc3_port: 6112,
@@ -154,23 +144,9 @@ pub fn host_opts(code: Option<String>, name: Option<String>) -> host::HostOpts {
     }
 }
 
-async fn run(
-    cmd: Command,
-    report: report::Report,
-    stop: tokio::sync::watch::Receiver<bool>,
-) -> Result<()> {
+async fn run(cmd: Command, report: report::Report, stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
     match cmd {
-        Command::Host {
-            port,
-            code,
-            name,
-            game_host,
-            tcp_ports,
-            no_wc3,
-            wc3_port,
-            wc3_version,
-            no_upnp,
-        } => {
+        Command::Host { port, code, name, game_host, tcp_ports, no_wc3, wc3_port, wc3_version, no_upnp } => {
             let opts = host::HostOpts {
                 port,
                 game_host,
@@ -183,20 +159,10 @@ async fn run(
             };
             host::run(opts, report, stop).await
         }
-        Command::Join {
-            invite,
-            code,
-            name,
-            wc3_port,
-        } => {
+        Command::Join { invite, code, name, wc3_port } => {
             let (server, invite_code) = client::parse_invite(&invite);
             let code = code.or(invite_code).unwrap_or_default();
-            let opts = client::JoinOpts {
-                server,
-                code,
-                name: name.unwrap_or_else(default_name),
-                wc3_port,
-            };
+            let opts = client::JoinOpts { server, code, name: name.unwrap_or_else(default_name), wc3_port };
             client::run(opts, report, stop).await
         }
     }

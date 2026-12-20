@@ -57,6 +57,19 @@ pub struct GameView {
     pub product: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerView {
+    pub name: String,
+    /// Ping to the host; `None` for the host itself.
+    pub ping_ms: Option<u16>,
+}
+
+impl PlayerView {
+    pub fn new(name: &str, ping: u16) -> Self {
+        PlayerView { name: name.to_string(), ping_ms: (ping != u16::MAX).then_some(ping) }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RoomView {
     pub phase: Phase,
@@ -68,7 +81,7 @@ pub struct RoomView {
     pub port: u16,
     pub router_opened: bool,
     pub host_name: String,
-    pub players: Vec<String>,
+    pub players: Vec<PlayerView>,
     pub games: Vec<GameView>,
     /// Extra TCP ports as (host port, local port).
     pub tcp_ports: Vec<(u16, u16)>,
@@ -90,18 +103,10 @@ impl Report {
     }
 
     /// Window mode: keep a view up to date and ask for a redraw on changes.
-    pub fn window(
-        repaint: impl Fn() + Send + Sync + 'static,
-    ) -> (Self, Arc<dyn Fn() -> RoomView + Send + Sync>) {
-        let shared = Arc::new(Shared {
-            view: Mutex::new(RoomView::default()),
-            repaint: Box::new(repaint),
-        });
+    pub fn window(repaint: impl Fn() + Send + Sync + 'static) -> (Self, Arc<dyn Fn() -> RoomView + Send + Sync>) {
+        let shared = Arc::new(Shared { view: Mutex::new(RoomView::default()), repaint: Box::new(repaint) });
         let reader = shared.clone();
-        (
-            Report(Some(shared)),
-            Arc::new(move || reader.view.lock().unwrap().clone()),
-        )
+        (Report(Some(shared)), Arc::new(move || reader.view.lock().unwrap().clone()))
     }
 
     pub fn is_window(&self) -> bool {
@@ -122,11 +127,7 @@ impl Report {
             Tone::Bad => tracing::error!("{text}"),
         }
         self.update(|v| {
-            v.log.push_back(LogLine {
-                tone,
-                text,
-                at: Instant::now(),
-            });
+            v.log.push_back(LogLine { tone, text, at: Instant::now() });
             while v.log.len() > 40 {
                 v.log.pop_front();
             }
