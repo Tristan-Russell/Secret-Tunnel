@@ -1,51 +1,96 @@
-//! Tiny pixel-art sprites, drawn square by square.
+//! 16-bit style pixel-art sprites, drawn square by square.
 //!
-//! Each sprite is rows of characters; each character is a palette colour
-//! and '.' is see-through. 'a' and 'b' are tint colours chosen per use, so
-//! every hero in the party gets their own colours.
+//! Each sprite is rows of characters; each character is a colour and '.' is
+//! see-through. Materials come in four-step light ramps (shadow, base,
+//! light, highlight) with light falling from the top left, like SNES-era
+//! art. Two ramps are tinted per use, so every hero gets their own colours:
+//! `q w e r` (dark to light) follow the first tint, `z x c v` the second.
 
 use eframe::egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 pub type Sprite = &'static [&'static str];
 
-pub const OUTLINE: Color32 = Color32::from_rgb(0x1a, 0x14, 0x23);
-pub const GOLD: Color32 = Color32::from_rgb(0xf6, 0xc9, 0x45);
-pub const GOLD_DARK: Color32 = Color32::from_rgb(0xc9, 0x8a, 0x1b);
-pub const CREAM: Color32 = Color32::from_rgb(0xf4, 0xf0, 0xe8);
-pub const PINK: Color32 = Color32::from_rgb(0xff, 0x8f, 0xb1);
-pub const MINT: Color32 = Color32::from_rgb(0x7d, 0xe8, 0xb0);
-pub const SKY: Color32 = Color32::from_rgb(0x7f, 0xe3, 0xff);
-pub const RED: Color32 = Color32::from_rgb(0xe0, 0x52, 0x5b);
-pub const ORANGE: Color32 = Color32::from_rgb(0xf3, 0x9b, 0x3a);
-pub const LILAC: Color32 = Color32::from_rgb(0xb7, 0x9c, 0xff);
+pub const OUTLINE: Color32 = Color32::from_rgb(0x24, 0x18, 0x2b);
+pub const GOLD: Color32 = Color32::from_rgb(0xff, 0xd7, 0x5e);
+pub const GOLD_DARK: Color32 = Color32::from_rgb(0xb8, 0x7a, 0x1c);
+pub const PINK: Color32 = Color32::from_rgb(0xff, 0x8f, 0xb8);
+pub const MINT: Color32 = Color32::from_rgb(0x6c, 0xe0, 0xa4);
+pub const SKY: Color32 = Color32::from_rgb(0x74, 0xc8, 0xff);
+pub const RED: Color32 = Color32::from_rgb(0xe8, 0x50, 0x5b);
+pub const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9a, 0x3c);
+pub const LILAC: Color32 = Color32::from_rgb(0xa8, 0x8c, 0xff);
+pub const TEAL: Color32 = Color32::from_rgb(0x3c, 0xc8, 0xc0);
 
-fn palette(c: char, a: Color32, b: Color32) -> Option<Color32> {
-    Some(match c {
+const fn rgb(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// Shadow, base-dark, base and highlight shades of a tint colour.
+pub fn ramp(c: Color32) -> [Color32; 4] {
+    let mul = |f: f32| {
+        Color32::from_rgb(
+            (c.r() as f32 * f) as u8,
+            (c.g() as f32 * f * 0.95) as u8,
+            (c.b() as f32 * f * 1.05).min(255.0) as u8,
+        )
+    };
+    let lift = |f: f32| {
+        let l = |x: u8| (x as f32 + (255.0 - x as f32) * f) as u8;
+        Color32::from_rgb(l(c.r()), l(c.g()), l(c.b()))
+    };
+    [mul(0.42), mul(0.68), c, lift(0.45)]
+}
+
+fn palette(ch: char, a: &[Color32; 4], b: &[Color32; 4]) -> Option<Color32> {
+    Some(match ch {
         'k' => OUTLINE,
-        'w' => CREAM,
-        's' => Color32::from_rgb(0xf2, 0xc7, 0x9b),
-        'p' => PINK,
-        'g' => GOLD,
-        'G' => GOLD_DARK,
-        'r' => RED,
-        'o' => ORANGE,
-        'y' => Color32::from_rgb(0xff, 0xe8, 0x7a),
-        'n' => Color32::from_rgb(0x9a, 0x5e, 0x34),
-        'N' => Color32::from_rgb(0x5e, 0x36, 0x20),
-        'm' => Color32::from_rgb(0xa8, 0xae, 0xc4),
-        'M' => Color32::from_rgb(0x5b, 0x60, 0x75),
-        'c' => SKY,
-        'C' => Color32::from_rgb(0x3f, 0x9c, 0xc9),
-        'l' => MINT,
-        'L' => Color32::from_rgb(0x3d, 0xa8, 0x72),
-        'a' => a,
-        'b' => b,
+        'W' => rgb(0xfffaf0),
+        // skin
+        's' => rgb(0xb8694a),
+        'S' => rgb(0xe39a6c),
+        'd' => rgb(0xf7c79a),
+        'p' => rgb(0xff8fa8),
+        // gold
+        'G' => rgb(0x8a5a14),
+        'g' => rgb(0xd99a22),
+        'h' => rgb(0xffcf4a),
+        'H' => rgb(0xfff2b8),
+        // wood
+        'N' => rgb(0x3e2315),
+        'n' => rgb(0x6e3f22),
+        'm' => rgb(0x9a6235),
+        'M' => rgb(0xc78f58),
+        // iron
+        'i' => rgb(0x34374a),
+        'o' => rgb(0x666d88),
+        'O' => rgb(0xa4adc8),
+        'I' => rgb(0xe8eeff),
+        // fire
+        'R' => rgb(0x9e2430),
+        'f' => rgb(0xe4462e),
+        'F' => rgb(0xff8c2a),
+        'y' => rgb(0xffd246),
+        'Y' => rgb(0xfff7cc),
+        // slime
+        'l' => rgb(0x1c6446),
+        'L' => rgb(0x38b874),
+        'j' => rgb(0x86eeb2),
+        'J' => rgb(0xe8fff2),
+        // tints
+        'q' => a[0],
+        'w' => a[1],
+        'e' => a[2],
+        'r' => a[3],
+        'z' => b[0],
+        'x' => b[1],
+        'c' => b[2],
+        'v' => b[3],
         _ => return None,
     })
 }
 
 /// Draw a sprite with its top-left corner at `pos`, each pixel `scale`
-/// points wide.
+/// points wide, using two tint colours.
 pub fn draw(p: &Painter, sprite: Sprite, pos: Pos2, scale: f32, a: Color32, b: Color32) {
     draw_alpha(p, sprite, pos, scale, a, b, 1.0);
 }
@@ -59,28 +104,62 @@ pub fn draw_alpha(
     b: Color32,
     alpha: f32,
 ) {
-    for (y, row) in sprite.iter().enumerate() {
-        for (x, ch) in row.chars().enumerate() {
-            if let Some(col) = palette(ch, a, b) {
+    draw_rows(p, sprite, sprite.len(), pos, scale, a, b, alpha);
+}
+
+/// Draw only the first `rows` rows (a head-and-shoulders portrait).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_rows(
+    p: &Painter,
+    sprite: Sprite,
+    rows: usize,
+    pos: Pos2,
+    scale: f32,
+    a: Color32,
+    b: Color32,
+    alpha: f32,
+) {
+    let (ra, rb) = (ramp(a), ramp(b));
+    let pos = Pos2::new(pos.x.round(), pos.y.round());
+    for (y, row) in sprite.iter().take(rows).enumerate() {
+        // Merge runs of one colour into one rectangle.
+        let chars: Vec<char> = row.chars().collect();
+        let mut x = 0;
+        while x < chars.len() {
+            let ch = chars[x];
+            let mut end = x + 1;
+            while end < chars.len() && chars[end] == ch {
+                end += 1;
+            }
+            if let Some(col) = palette(ch, &ra, &rb) {
                 let min = pos + Vec2::new(x as f32 * scale, y as f32 * scale);
+                let size = Vec2::new((end - x) as f32 * scale, scale);
                 p.rect_filled(
-                    Rect::from_min_size(min, Vec2::splat(scale)),
+                    Rect::from_min_size(min, size),
                     0.0,
                     col.gamma_multiply(alpha),
                 );
             }
+            x = end;
         }
     }
 }
 
+pub fn width(sprite: Sprite) -> usize {
+    sprite[0].chars().count()
+}
+
 /// The sprite as an RGBA image, for the window icon.
 pub fn to_rgba(sprite: Sprite, scale: usize, a: Color32, b: Color32) -> (Vec<u8>, u32, u32) {
-    let w = sprite[0].chars().count() * scale;
+    let (ra, rb) = (ramp(a), ramp(b));
+    let w = width(sprite) * scale;
     let h = sprite.len() * scale;
     let mut out = vec![0u8; w * h * 4];
     for (y, row) in sprite.iter().enumerate() {
         for (x, ch) in row.chars().enumerate() {
-            let Some(c) = palette(ch, a, b) else { continue };
+            let Some(c) = palette(ch, &ra, &rb) else {
+                continue;
+            };
             for dy in 0..scale {
                 for dx in 0..scale {
                     let i = ((y * scale + dy) * w + x * scale + dx) * 4;
@@ -92,95 +171,149 @@ pub fn to_rgba(sprite: Sprite, scale: usize, a: Color32, b: Color32) -> (Vec<u8>
     (out, w as u32, h as u32)
 }
 
-/// A friendly adventurer. 'a' is the hood, 'b' the band and boots.
+/// A hooded adventurer. The hood follows the first tint, the tunic and
+/// boots the second.
 pub const HERO: Sprite = &[
-    "...kkkk...",
-    "..kaaaak..",
-    ".kaaaaaak.",
-    ".kbbbbbbk.",
-    ".kssssssk.",
-    ".kskssksk.",
-    ".kpsssspk.",
-    "..kkkkkk..",
-    ".kaaaaaak.",
-    "kskaaaaksk",
-    "..kaaaak..",
-    "..kb..bk..",
-    "..kk..kk..",
+    "......kkkk......",
+    "....kkrrrekk....",
+    "...krrreeeewk...",
+    "..krreeeeeeewk..",
+    "..kreeeeeeeeewk.",
+    ".kreeekkkkkkewqk",
+    ".kreekdddddSkwqk",
+    ".kreekdkddkSkwqk",
+    ".kreekdkddkSkwqk",
+    ".kreekpddddpkwqk",
+    ".kqeeksSSSSskqqk",
+    "..kqwwkkkkkkwqk.",
+    "..kkvcccccccxkk.",
+    ".kdkvccHhcccxkSk",
+    ".kSkvcccccccxksk",
+    ".kkkGhhhhhhhGkkk",
+    "...kxccccccxxk..",
+    "...kxxk..kxxk...",
+    "...kzzk..kzzk...",
+    "...kkkk..kkkk...",
 ];
 
 /// The same adventurer mid-step.
 pub const HERO_STEP: Sprite = &[
-    "...kkkk...",
-    "..kaaaak..",
-    ".kaaaaaak.",
-    ".kbbbbbbk.",
-    ".kssssssk.",
-    ".kskssksk.",
-    ".kpsssspk.",
-    "..kkkkkk..",
-    ".kaaaaaak.",
-    "kskaaaaksk",
-    "..kaaaak..",
-    ".kb....bk.",
-    ".kk....kk.",
+    "......kkkk......",
+    "....kkrrrekk....",
+    "...krrreeeewk...",
+    "..krreeeeeeewk..",
+    "..kreeeeeeeeewk.",
+    ".kreeekkkkkkewqk",
+    ".kreekdddddSkwqk",
+    ".kreekdkddkSkwqk",
+    ".kreekdkddkSkwqk",
+    ".kreekpddddpkwqk",
+    ".kqeeksSSSSskqqk",
+    "..kqwwkkkkkkwqk.",
+    "..kkvcccccccxkk.",
+    ".kdkvccHhcccxkSk",
+    ".kSkvcccccccxksk",
+    ".kkkGhhhhhhhGkkk",
+    "...kxccccccxxk..",
+    "..kxxk....kxxk..",
+    "..kzzk....kzzk..",
+    "..kkkk....kkkk..",
 ];
 
-/// The mascot: a little slime with rosy cheeks.
+/// The mascot: a glossy slime with rosy cheeks.
 pub const SLIME: Sprite = &[
-    "....kkkk....",
-    "..kkllllkk..",
-    ".kllllllwlk.",
-    ".klllllllwlk",
-    "kllkllllkllk",
-    "kllkllllkllk",
-    "klpllkkllplk",
-    "kllllllllllk",
-    ".kLLLLLLLLk.",
-    "..kkkkkkkk..",
+    "......kkkk......",
+    "....kkjjjLkk....",
+    "...kjJJjLLLLk...",
+    "..kjJjLLLLLLLk..",
+    ".kjjLLLLLLLLLLk.",
+    ".kjLLkWLLLkWLLk.",
+    "kjLLLkkLLLkkLLlk",
+    "kjLLpLLLLLLLpLlk",
+    "kLLLLLLkkLLLLLlk",
+    "kLLLLLLLLLLLLllk",
+    "klLLLLLLLLLLLllk",
+    ".kllllllllllllk.",
+    "..kkkkkkkkkkkk..",
 ];
 
 /// A treasure chest: one per open game.
 pub const CHEST: Sprite = &[
-    ".kkkkkkkkkk.",
-    "knnnnnnnnnnk",
-    "kNNNNNNNNNNk",
-    "kggggkkggggk",
-    "kGGGkgGkGGGk",
-    "knnnnkknnnnk",
-    "knnnnnnnnnnk",
-    "kNNNNNNNNNNk",
-    ".kkkkkkkkkk.",
+    "..kkkkkkkkkkkk..",
+    ".kMmmmmmmmmmmmnk",
+    "kMmmmmmmmmmmmnNk",
+    "knnnnnnnnnnnnnNk",
+    "kGhhhhhhhhhhhhGk",
+    "kNNNNNkkkkNNNNNk",
+    "kMmmmkHhhgkmmmnk",
+    "kmmmmkhgGgkmmmnk",
+    "kmmmmkgkGGkmmmnk",
+    "knnnnkkkkkknnnNk",
+    "kGhhhhhhhhhhhhGk",
+    "knnnnnnnnnnnnnNk",
+    "kNNNNNNNNNNNNNNk",
+    ".kkkkkkkkkkkkkk.",
 ];
 
 /// A golden key.
 pub const KEY: Sprite = &[
-    ".kkk.......",
-    "kgggkkkkkk.",
-    "kg.gggggggk",
-    "kgggkkgkgk.",
-    ".kkk..k.k..",
+    ".kkkk.........",
+    "kHhhgkkkkkkkk.",
+    "kh..ghhhhhhhhk",
+    "kgGGGkkkkGGkGk",
+    ".kkkk....kGkk.",
+    ".........kk...",
 ];
 
-/// Wall torch bracket; the flame is drawn above it.
+/// Wall torch: iron bowl on a wooden handle. The flame sits above it.
 pub const TORCH: Sprite = &[
-    "kmmmmmmk", ".kMmmMk.", "..knnk..", "..knNk..", "..knnk..", "..knNk..", "...kk...",
+    "kiOOOOik", "kiooooik", ".kiiiik.", "..kMnk..", "..kmnk..", "..kmNk..", ".kiOoik.", "..kmnk..",
+    "..kmNk..", "...kk...",
 ];
 
-pub const FLAMES: [Sprite; 3] = [
+pub const FLAMES: [Sprite; 4] = [
     &[
-        "...y....", "..yoy...", "..yooy..", ".yorroy.", ".yorrroy", "..yrrry.", "...ooo..",
+        "....f...", "...fF...", "...FFf..", "..fFyF..", "..FyyFf.", ".fFyYyF.", ".FyYYyFf",
+        ".FyYYyF.", ".fFyyFf.", "..fFFf..", "..RffR..", "...RR...",
     ],
     &[
-        "....y...", "...yoy..", "..yooy..", ".yorroy.", "yorrroy.", ".yrrry..", "..ooo...",
+        "...f....", "..fF....", "..FFf...", ".fFyF...", ".FyyFf..", ".fFyYyF.", "fFyYYyF.",
+        ".FyYYyF.", ".fFyyFf.", "..fFFf..", "..RffR..", "...RR...",
     ],
     &[
-        "...yy...", "..yooy..", ".yoroy..", ".yorroy.", ".yorrroy", ".yrrrry.", "..oooo..",
+        ".....f..", "....Ff..", "...fFF..", "...FyFf.", "..fFyyF.", ".fFyYyF.", ".FyYYyFf",
+        ".FyYYyF.", ".fFyyFf.", "..fFFf..", "..RffR..", "...RR...",
+    ],
+    &[
+        "...f....", "...Ff...", "...FF...", "..fFyf..", "..FyyF..", ".fFyYyF.", ".FyYYyFf",
+        ".FyYYyF.", ".fFyyFf.", "..fFFf..", "..RffR..", "...RR...",
     ],
 ];
 
-/// A little twinkle.
-pub const SPARKLE: Sprite = &["..w..", ".wcw.", "wcccw", ".wcw.", "..w.."];
+/// A wooden door with iron bands and a gold handle.
+pub const DOOR: Sprite = &[
+    "...kkkkkk...",
+    "..kMmmmmnk..",
+    ".kMmnMmmnNk.",
+    "kMmmnMmmmnNk",
+    "kiOOoiOOooik",
+    "kMmmnMmmmnNk",
+    "kMmmnMmmmnNk",
+    "kMmmnMmmhHNk",
+    "kMmmnMmmGgNk",
+    "kMmmnMmmmnNk",
+    "kMmmnMmmmnNk",
+    "kiOOoiOOooik",
+    "kMmmnMmmmnNk",
+    "kMmmnMmmmnNk",
+    "kNNNNNNNNNNk",
+    "kkkkkkkkkkkk",
+];
+
+/// A four-point twinkle in the first tint.
+pub const SPARKLE: Sprite = &[
+    "...e...", "...r...", "..rWr..", "erWWWre", "..rWr..", "...r...", "...e...",
+];
 
 #[cfg(test)]
 mod tests {
@@ -188,17 +321,18 @@ mod tests {
 
     #[test]
     fn sprites_are_rectangles_with_known_colours() {
-        let all: Vec<Sprite> = [HERO, HERO_STEP, SLIME, CHEST, KEY, TORCH, SPARKLE]
+        let ramp0 = ramp(OUTLINE);
+        let all: Vec<Sprite> = [HERO, HERO_STEP, SLIME, CHEST, KEY, TORCH, DOOR, SPARKLE]
             .into_iter()
             .chain(FLAMES)
             .collect();
         for s in all {
-            let w = s[0].chars().count();
+            let w = width(s);
             for row in s {
                 assert_eq!(row.chars().count(), w, "uneven row {row:?}");
                 for c in row.chars() {
                     assert!(
-                        c == '.' || palette(c, OUTLINE, OUTLINE).is_some(),
+                        c == '.' || palette(c, &ramp0, &ramp0).is_some(),
                         "unknown colour {c:?}"
                     );
                 }
