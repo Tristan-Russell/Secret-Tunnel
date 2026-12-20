@@ -15,7 +15,7 @@ exclude = ["docs/*.png"]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11"] }
-hmac = "0.12"
+hmac = "0.13"
 igd-next = { version = "0.18.0", default-features = false, features = ["aio_tokio"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 rand = "0.10.5"
